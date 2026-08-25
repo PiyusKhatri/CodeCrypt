@@ -1,7 +1,7 @@
 streamlit==1.38.0
 gitpython==3.1.43
 pygments==2.18.0
-openai==1.51.0
+openai==3.3.1
 python-dotenv==1.0.1
 plotly==5.24.1
 reportlab==4.2.5
