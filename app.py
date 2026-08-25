@@ -20,8 +20,15 @@ from codecrypt.scanner import scan_files
 from codecrypt.secrets_scanner import scan_secrets
 from codecrypt.dependency_scanner import check_dependencies
 from codecrypt.merge import merge_findings
+from codecrypt.scoring import calculate_grade, get_priority_findings
 
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
+
+GRADE_COLORS = {
+    "A+": "#74c043", "A": "#74c043",
+    "B": "#f4d03f", "C": "#ff9f43",
+    "D": "#ff6b4d", "F": "#ff4d4d",
+}
 
 # logo colors, pulled straight from the svg fills (not guessed) - green #74c043
 LOGO_PATH = Path(__file__).parent / "assets" / "logo.svg"
@@ -148,6 +155,8 @@ if scan_clicked:
             st.session_state.pop("merged_findings", None)
             st.session_state.pop("unpinned_deps", None)
             st.session_state.pop("scan_duration", None)
+            st.session_state.pop("grade_result", None)
+            st.session_state.pop("priority_findings", None)
 
         scan_start = time.time()
         try:
@@ -203,6 +212,8 @@ if scan_clicked:
                 st.session_state["merged_findings"] = merged
                 st.session_state["unpinned_deps"] = dep_result["unpinned"]
                 st.session_state["scan_duration"] = time.time() - scan_start
+                st.session_state["grade_result"] = calculate_grade(merged)
+                st.session_state["priority_findings"] = get_priority_findings(merged)
 
                 status.update(label="scan complete", state="complete")
         except RepoCloneError as e:
@@ -242,6 +253,65 @@ if walk_result:
 merged_findings = st.session_state.get("merged_findings")
 if merged_findings is not None:
     st.divider()
+
+    # the grade is the "instant visual impact" moment per the plan - big
+    # colored letter, not just another metric tile
+    grade_result = st.session_state.get("grade_result")
+    if grade_result:
+        color = GRADE_COLORS.get(grade_result["grade"], "#8b949e")
+        breakdown = grade_result["breakdown"]
+        notes = []
+        if breakdown["secrets_found"]:
+            notes.append(f"-{breakdown['secrets_penalty']} for hardcoded secrets found")
+        if breakdown["vulnerable_dependency_count"]:
+            notes.append(
+                f"-{breakdown['dependency_penalty']:g} for "
+                f"{breakdown['vulnerable_dependency_count']} vulnerable dependencies"
+            )
+        notes_text = " · ".join(notes) if notes else "no extra penalties applied"
+
+        st.markdown(
+            f"""
+            <div style="
+                border: 1px solid {color}55;
+                border-radius: 12px;
+                padding: 1.5rem 2rem;
+                margin-bottom: 1.5rem;
+                display: flex;
+                align-items: center;
+                gap: 2rem;
+                background: linear-gradient(135deg, {color}14, transparent);
+            ">
+                <div style="font-family: 'Orbitron', sans-serif; font-size: 5rem;
+                            font-weight: 700; color: {color}; line-height: 1;">
+                    {grade_result['grade']}
+                </div>
+                <div>
+                    <div style="font-size: 1.3rem; color: #f5f5f5; font-weight: 700;">
+                        Security Grade — {grade_result['score']}/100
+                    </div>
+                    <div style="color: #8b949e; font-size: 0.9rem; margin-top: 0.3rem;">
+                        {notes_text}
+                    </div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    # top priority findings, worst-and-most-exploitable first - see scoring.py
+    # for the exact tiering logic
+    priority_findings = st.session_state.get("priority_findings")
+    if priority_findings:
+        st.subheader("🔥 Fix These First")
+        for i, f in enumerate(priority_findings, start=1):
+            color = "red" if f["severity"] == "Critical" else "orange" if f["severity"] == "High" else "blue"
+            location = f"{f['file']}:{f['line_number']}" if f["line_number"] is not None else f["file"]
+            with st.container(border=True):
+                st.markdown(f"**#{i} · :{color}[{f['severity']}]** — {location} — {f['vulnerability_type']}")
+                st.caption(f.get("business_impact") or f.get("attack_scenario", ""))
+        st.divider()
+
     st.subheader("Vulnerability Findings")
 
     if not merged_findings:
