@@ -16,9 +16,11 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 from codecrypt.repo import RepoCloneError, clone_repo, cleanup_repo
 from codecrypt.walker import walk_repo
 from codecrypt.scanner import scan_files
+from codecrypt.secrets_scanner import scan_secrets
+from codecrypt.dependency_scanner import check_dependencies
+from codecrypt.merge import merge_findings
 
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
-SEVERITY_COLOR = {"Critical": "#ff4d4d", "High": "#ff9f43", "Medium": "#f4d03f", "Low": "#4dabf7"}
 
 # logo colors, pulled straight from the svg fills (not guessed) - green #74c043
 LOGO_PATH = Path(__file__).parent / "assets" / "logo.svg"
@@ -111,6 +113,9 @@ if scan_clicked:
             cleanup_repo(old_dir)
             st.session_state.pop("repo_dir", None)
             st.session_state.pop("walk_result", None)
+            st.session_state.pop("scan_result", None)
+            st.session_state.pop("merged_findings", None)
+            st.session_state.pop("unpinned_deps", None)
 
         try:
             with st.status("scanning repo...", expanded=True) as status:
@@ -137,6 +142,31 @@ if scan_clicked:
                 scan_result = scan_files(walk_result, progress_callback=on_progress)
                 st.session_state["scan_result"] = scan_result
                 progress_text.empty()
+
+                # these two are fast (no llm calls) so no progress bar needed
+                status.write("scanning for hardcoded secrets...")
+                secrets_result = scan_secrets(walk_result)
+
+                status.write("checking dependencies against osv.dev...")
+                try:
+                    def read_repo_file(rel_path):
+                        try:
+                            with open(Path(repo_dir) / rel_path, "r", encoding="utf-8") as f:
+                                return f.read()
+                        except OSError:
+                            return None
+
+                    dep_result = check_dependencies(walk_result.dependency_files, read_repo_file)
+                except Exception as e:
+                    # osv.dev being down/slow shouldn't kill a scan that otherwise worked
+                    st.warning(f"dependency check failed, skipping it: {e}")
+                    dep_result = {"vulnerabilities": [], "unpinned": []}
+
+                merged = merge_findings(
+                    scan_result["vulnerabilities"], secrets_result, dep_result["vulnerabilities"]
+                )
+                st.session_state["merged_findings"] = merged
+                st.session_state["unpinned_deps"] = dep_result["unpinned"]
 
                 status.update(label="scan complete", state="complete")
         except RepoCloneError as e:
@@ -166,47 +196,53 @@ if walk_result:
             for path, reason in walk_result.skipped:
                 st.text(f"{path} — {reason}")
 
-# vulnerability findings from the llm scan
-scan_result = st.session_state.get("scan_result")
-if scan_result:
+# merged findings - llm scan + secrets scan + dependency check, all in one list
+merged_findings = st.session_state.get("merged_findings")
+if merged_findings is not None:
     st.divider()
     st.subheader("Vulnerability Findings")
 
-    vulns = scan_result["vulnerabilities"]
-
-    if not vulns:
-        st.success("no vulnerabilities found by the llm scan")
+    if not merged_findings:
+        st.success("no vulnerabilities found across the llm, secrets, or dependency scans")
     else:
         severity_counts = {s: 0 for s in SEVERITY_ORDER}
-        for v in vulns:
+        for v in merged_findings:
             severity_counts[v["severity"]] = severity_counts.get(v["severity"], 0) + 1
 
         summary_cols = st.columns(len(SEVERITY_ORDER) + 1)
-        summary_cols[0].metric("Total findings", len(vulns))
+        summary_cols[0].metric("Total findings", len(merged_findings))
         for col, severity in zip(summary_cols[1:], SEVERITY_ORDER):
             col.metric(severity, severity_counts[severity])
+
+        source_label = {
+            "llm_scan": "LLM",
+            "secrets_scanner": "Secrets",
+            "dependency_scanner": "Dependency",
+        }
 
         # sortable overview table - just handing streamlit's dataframe the raw
         # rows and letting its built-in column sort handle the rest
         table_rows = [
             {
                 "File": v["file"],
-                "Line": v["line_number"],
+                "Line": v["line_number"] if v["line_number"] is not None else "-",
                 "Type": v["vulnerability_type"],
                 "Severity": v["severity"],
                 "OWASP Category": v["owasp_category"],
+                "Source": source_label.get(v["source"], v["source"]),
             }
-            for v in vulns
+            for v in merged_findings
         ]
         st.dataframe(table_rows, use_container_width=True, hide_index=True)
 
         st.caption("expand a finding below for the full details")
 
         # sort worst-first so critical stuff isn't buried at the bottom
-        sorted_vulns = sorted(vulns, key=lambda v: SEVERITY_ORDER.index(v["severity"]))
-        for v in sorted_vulns:
-            color = SEVERITY_COLOR.get(v["severity"], "#8b949e")
-            label = f":{'red' if v['severity']=='Critical' else 'orange' if v['severity']=='High' else 'blue'}[{v['severity']}] — {v['file']}:{v['line_number']} — {v['vulnerability_type']}"
+        sorted_findings = sorted(merged_findings, key=lambda v: SEVERITY_ORDER.index(v["severity"]))
+        for v in sorted_findings:
+            color = "red" if v["severity"] == "Critical" else "orange" if v["severity"] == "High" else "blue"
+            location = f"{v['file']}:{v['line_number']}" if v["line_number"] is not None else v["file"]
+            label = f":{color}[{v['severity']}] — {location} — {v['vulnerability_type']}"
             with st.expander(label):
                 st.code(v["vulnerable_code"], language=None)
                 st.markdown(f"**OWASP category:** {v['owasp_category']}")
@@ -217,10 +253,17 @@ if scan_result:
                 st.markdown("**Suggested fix:**")
                 st.code(v.get("fix_suggestion", ""), language=None)
 
-    if scan_result["failed_chunks"]:
+    scan_result = st.session_state.get("scan_result")
+    if scan_result and scan_result["failed_chunks"]:
         with st.expander(f"⚠️ {len(scan_result['failed_chunks'])} chunks failed to scan"):
             for file_path, start, end, err in scan_result["failed_chunks"]:
                 st.text(f"{file_path} lines {start}-{end}: {err}")
 
+    unpinned_deps = st.session_state.get("unpinned_deps")
+    if unpinned_deps:
+        with st.expander(f"{len(unpinned_deps)} dependencies have no pinned version (can't verify)"):
+            for name, dep_file in unpinned_deps:
+                st.text(f"{name} — {dep_file}")
+
 st.divider()
-st.caption("full dashboard (grade, charts, secrets, dependency issues, PDF export) comes in a later phase.")
+st.caption("full dashboard (security grade, charts, priority list, PDF export) comes in a later phase.")
