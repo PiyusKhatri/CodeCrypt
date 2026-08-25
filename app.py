@@ -4,6 +4,7 @@ CodeCrypt - main streamlit entrypoint.
 right now this is just the shell UI, scan logic gets wired in later phases.
 """
 
+import base64
 import sys
 from pathlib import Path
 
@@ -19,6 +20,10 @@ from codecrypt.scanner import scan_files
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
 SEVERITY_COLOR = {"Critical": "#ff4d4d", "High": "#ff9f43", "Medium": "#f4d03f", "Low": "#4dabf7"}
 
+# logo colors, pulled straight from the svg fills (not guessed) - green #74c043
+LOGO_PATH = Path(__file__).parent / "assets" / "logo.svg"
+_logo_b64 = base64.b64encode(LOGO_PATH.read_bytes()).decode()
+
 st.set_page_config(
     page_title="CodeCrypt",
     page_icon="🔒",
@@ -26,23 +31,31 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# little bit of extra css on top of the theme config since streamlit's
-# default header/input styling still looks kinda plain
+# orbitron matches the stencil-cut look of the logo's wordmark (the actual logo
+# text is vector paths with no font-family, so we can't pull the exact font -
+# this is the closest google font match, used just for headers, not body text)
 st.markdown(
     """
     <style>
+    @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@700&display=swap');
+
     .cc-header {
         display: flex;
         align-items: center;
-        gap: 0.6rem;
+        gap: 0.9rem;
         margin-bottom: 0.2rem;
     }
-    .cc-header h1 {
-        font-size: 2.4rem;
-        margin: 0;
-        background: linear-gradient(90deg, #00e5a0, #00b4ff);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
+    /* the svg canvas has a ton of empty padding around the actual logo art,
+       so a plain <img> renders it tiny - crop to the real bounding box
+       (measured directly off the pixels: x 388-1674, y 878-1118 of 2000x2000)
+       via background-position/size instead of stretching an <img> tag */
+    .cc-logo {
+        width: 257px;
+        height: 48px;
+        background-image: var(--cc-logo-src);
+        background-size: 400px 400px;
+        background-position: -78px -176px;
+        background-repeat: no-repeat;
     }
     .cc-subtitle {
         color: #8b949e;
@@ -52,16 +65,22 @@ st.markdown(
     div[data-testid="stTextInput"] input {
         font-family: monospace;
     }
+    h3 {
+        font-family: 'Orbitron', sans-serif !important;
+        letter-spacing: 0.03em;
+    }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 st.markdown(
-    """
+    f"""
+    <style>
+    :root {{ --cc-logo-src: url(data:image/svg+xml;base64,{_logo_b64}); }}
+    </style>
     <div class="cc-header">
-        <span style="font-size: 2.2rem;">🔒</span>
-        <h1>CodeCrypt</h1>
+        <div class="cc-logo" role="img" aria-label="CodeCrypt logo"></div>
     </div>
     <div class="cc-subtitle">
         AI-powered SAST scanner — paste a public GitHub repo and get an instant security grade.
