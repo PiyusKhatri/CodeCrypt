@@ -1,0 +1,24 @@
+# env / secrets
+.env
+
+# python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+
+# streamlit
+.streamlit/secrets.toml
+
+# cloned repos get dumped here during a scan
+tmp_repos/
+.cache/
+
+# os junk
+.DS_Store
+
+# editors
+.vscode/
+.idea/
