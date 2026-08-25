@@ -6,6 +6,7 @@ right now this is just the shell UI, scan logic gets wired in later phases.
 
 import base64
 import sys
+import time
 from pathlib import Path
 
 import streamlit as st
@@ -26,6 +27,20 @@ SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
 LOGO_PATH = Path(__file__).parent / "assets" / "logo.svg"
 _logo_b64 = base64.b64encode(LOGO_PATH.read_bytes()).decode()
 
+
+def _format_elapsed(seconds: float) -> str:
+    """mm:ss for the live progress line."""
+    total = int(seconds)
+    m, s = divmod(total, 60)
+    return f"{m}:{s:02d}"
+
+
+def _format_duration(seconds: float) -> str:
+    """nicer 'Xm Ys' form for the final scan-complete summary."""
+    total = int(seconds)
+    m, s = divmod(total, 60)
+    return f"{m}m {s}s" if m else f"{s}s"
+
 st.set_page_config(
     page_title="CodeCrypt",
     page_icon="🔒",
@@ -41,35 +56,52 @@ st.markdown(
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@700&display=swap');
 
+    .cc-header-wrap {
+        border-bottom: 1px solid rgba(116, 192, 67, 0.25);
+        padding-bottom: 1.5rem;
+        margin-bottom: 2rem;
+    }
     .cc-header {
         display: flex;
         align-items: center;
         gap: 0.9rem;
-        margin-bottom: 0.2rem;
+        margin-bottom: 0.4rem;
     }
-    /* the svg canvas has a ton of empty padding around the actual logo art,
-       so a plain <img> renders it tiny - crop to the real bounding box
-       (measured directly off the pixels: x 388-1674, y 878-1118 of 2000x2000)
-       via background-position/size instead of stretching an <img> tag */
-    .cc-logo {
-        width: 257px;
-        height: 48px;
-        background-image: var(--cc-logo-src);
-        background-size: 400px 400px;
-        background-position: -78px -176px;
-        background-repeat: no-repeat;
+    .cc-header img {
+        height: 42px;
+        width: auto;
     }
     .cc-subtitle {
         color: #8b949e;
-        margin-bottom: 2rem;
         font-size: 0.95rem;
-    }
-    div[data-testid="stTextInput"] input {
-        font-family: monospace;
     }
     h3 {
         font-family: 'Orbitron', sans-serif !important;
         letter-spacing: 0.03em;
+    }
+
+    /* input + button - give them actual shape instead of streamlit defaults */
+    div[data-testid="stTextInput"] input {
+        font-family: monospace;
+        border-radius: 10px;
+        padding: 0.65rem 1rem;
+        border: 1px solid #2a2a2a;
+        background: #161616;
+    }
+    div[data-testid="stTextInput"] input:focus {
+        border-color: #74c043;
+        box-shadow: 0 0 0 1px #74c043;
+    }
+    div[data-testid="stButton"] button {
+        border-radius: 10px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        height: 100%;
+    }
+
+    /* extra breathing room between sections so it's not one long column */
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        margin-bottom: 0.5rem;
     }
     </style>
     """,
@@ -78,14 +110,13 @@ st.markdown(
 
 st.markdown(
     f"""
-    <style>
-    :root {{ --cc-logo-src: url(data:image/svg+xml;base64,{_logo_b64}); }}
-    </style>
-    <div class="cc-header">
-        <div class="cc-logo" role="img" aria-label="CodeCrypt logo"></div>
-    </div>
-    <div class="cc-subtitle">
-        AI-powered SAST scanner — paste a public GitHub repo and get an instant security grade.
+    <div class="cc-header-wrap">
+        <div class="cc-header">
+            <img src="data:image/svg+xml;base64,{_logo_b64}" alt="CodeCrypt logo">
+        </div>
+        <div class="cc-subtitle">
+            AI-powered SAST scanner — paste a public GitHub repo and get an instant security grade.
+        </div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -116,7 +147,9 @@ if scan_clicked:
             st.session_state.pop("scan_result", None)
             st.session_state.pop("merged_findings", None)
             st.session_state.pop("unpinned_deps", None)
+            st.session_state.pop("scan_duration", None)
 
+        scan_start = time.time()
         try:
             with st.status("scanning repo...", expanded=True) as status:
                 status.write("cloning repo...")
@@ -134,8 +167,10 @@ if scan_clicked:
 
                 def on_progress(i, total, file_path, file_chunk_idx, file_chunk_total):
                     progress_bar.progress(i / total)
+                    elapsed = _format_elapsed(time.time() - scan_start)
                     progress_text.text(
-                        f"scanning {file_path} (chunk {file_chunk_idx}/{file_chunk_total})... [{i}/{total}]"
+                        f"scanning {file_path} (chunk {file_chunk_idx}/{file_chunk_total})... "
+                        f"[{i}/{total}] — {elapsed} elapsed"
                     )
 
                 status.write("running vulnerability scan...")
@@ -167,6 +202,7 @@ if scan_clicked:
                 )
                 st.session_state["merged_findings"] = merged
                 st.session_state["unpinned_deps"] = dep_result["unpinned"]
+                st.session_state["scan_duration"] = time.time() - scan_start
 
                 status.update(label="scan complete", state="complete")
         except RepoCloneError as e:
@@ -179,12 +215,18 @@ if walk_result:
     lang_summary = ", ".join(
         f"{count} {lang}" for lang, count in sorted(walk_result.language_counts.items())
     )
-    st.success(f"found {total_files} source files ({lang_summary}), ready for vulnerability scan")
+    duration = st.session_state.get("scan_duration")
+    duration_note = f" — scan completed in {_format_duration(duration)}" if duration else ""
+    st.success(
+        f"found {total_files} source files ({lang_summary}), ready for vulnerability scan"
+        f"{duration_note}"
+    )
 
-    cols = st.columns(3)
-    cols[0].metric("Source files", total_files)
-    cols[1].metric("Dependency files", len(walk_result.dependency_files))
-    cols[2].metric("Skipped files", len(walk_result.skipped))
+    with st.container(border=True):
+        cols = st.columns(3)
+        cols[0].metric("Source files", total_files)
+        cols[1].metric("Dependency files", len(walk_result.dependency_files))
+        cols[2].metric("Skipped files", len(walk_result.skipped))
 
     if walk_result.dependency_files:
         with st.expander("dependency files found"):
@@ -209,10 +251,11 @@ if merged_findings is not None:
         for v in merged_findings:
             severity_counts[v["severity"]] = severity_counts.get(v["severity"], 0) + 1
 
-        summary_cols = st.columns(len(SEVERITY_ORDER) + 1)
-        summary_cols[0].metric("Total findings", len(merged_findings))
-        for col, severity in zip(summary_cols[1:], SEVERITY_ORDER):
-            col.metric(severity, severity_counts[severity])
+        with st.container(border=True):
+            summary_cols = st.columns(len(SEVERITY_ORDER) + 1)
+            summary_cols[0].metric("Total findings", len(merged_findings))
+            for col, severity in zip(summary_cols[1:], SEVERITY_ORDER):
+                col.metric(severity, severity_counts[severity])
 
         source_label = {
             "llm_scan": "LLM",
