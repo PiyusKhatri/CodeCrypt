@@ -14,6 +14,10 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 from codecrypt.repo import RepoCloneError, clone_repo, cleanup_repo
 from codecrypt.walker import walk_repo
+from codecrypt.scanner import scan_files
+
+SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
+SEVERITY_COLOR = {"Critical": "#ff4d4d", "High": "#ff9f43", "Medium": "#f4d03f", "Low": "#4dabf7"}
 
 st.set_page_config(
     page_title="CodeCrypt",
@@ -99,6 +103,22 @@ if scan_clicked:
                 walk_result = walk_repo(repo_dir)
                 st.session_state["walk_result"] = walk_result
 
+                # llm pass takes a while (one call per chunk), so keep the
+                # status box open and update it live instead of one static line
+                progress_bar = st.progress(0.0)
+                progress_text = st.empty()
+
+                def on_progress(i, total, file_path, file_chunk_idx, file_chunk_total):
+                    progress_bar.progress(i / total)
+                    progress_text.text(
+                        f"scanning {file_path} (chunk {file_chunk_idx}/{file_chunk_total})... [{i}/{total}]"
+                    )
+
+                status.write("running vulnerability scan...")
+                scan_result = scan_files(walk_result, progress_callback=on_progress)
+                st.session_state["scan_result"] = scan_result
+                progress_text.empty()
+
                 status.update(label="scan complete", state="complete")
         except RepoCloneError as e:
             st.error(str(e))
@@ -127,5 +147,61 @@ if walk_result:
             for path, reason in walk_result.skipped:
                 st.text(f"{path} — {reason}")
 
+# vulnerability findings from the llm scan
+scan_result = st.session_state.get("scan_result")
+if scan_result:
+    st.divider()
+    st.subheader("Vulnerability Findings")
+
+    vulns = scan_result["vulnerabilities"]
+
+    if not vulns:
+        st.success("no vulnerabilities found by the llm scan")
+    else:
+        severity_counts = {s: 0 for s in SEVERITY_ORDER}
+        for v in vulns:
+            severity_counts[v["severity"]] = severity_counts.get(v["severity"], 0) + 1
+
+        summary_cols = st.columns(len(SEVERITY_ORDER) + 1)
+        summary_cols[0].metric("Total findings", len(vulns))
+        for col, severity in zip(summary_cols[1:], SEVERITY_ORDER):
+            col.metric(severity, severity_counts[severity])
+
+        # sortable overview table - just handing streamlit's dataframe the raw
+        # rows and letting its built-in column sort handle the rest
+        table_rows = [
+            {
+                "File": v["file"],
+                "Line": v["line_number"],
+                "Type": v["vulnerability_type"],
+                "Severity": v["severity"],
+                "OWASP Category": v["owasp_category"],
+            }
+            for v in vulns
+        ]
+        st.dataframe(table_rows, use_container_width=True, hide_index=True)
+
+        st.caption("expand a finding below for the full details")
+
+        # sort worst-first so critical stuff isn't buried at the bottom
+        sorted_vulns = sorted(vulns, key=lambda v: SEVERITY_ORDER.index(v["severity"]))
+        for v in sorted_vulns:
+            color = SEVERITY_COLOR.get(v["severity"], "#8b949e")
+            label = f":{'red' if v['severity']=='Critical' else 'orange' if v['severity']=='High' else 'blue'}[{v['severity']}] — {v['file']}:{v['line_number']} — {v['vulnerability_type']}"
+            with st.expander(label):
+                st.code(v["vulnerable_code"], language=None)
+                st.markdown(f"**OWASP category:** {v['owasp_category']}")
+                st.markdown(f"**Exploitability:** {v.get('exploitability', 'n/a')}")
+                st.markdown(f"**Attack scenario:** {v.get('attack_scenario', 'n/a')}")
+                st.markdown(f"**Business impact:** {v.get('business_impact', 'n/a')}")
+                st.markdown(f"**Fix time estimate:** {v.get('fix_time_estimate', 'n/a')}")
+                st.markdown("**Suggested fix:**")
+                st.code(v.get("fix_suggestion", ""), language=None)
+
+    if scan_result["failed_chunks"]:
+        with st.expander(f"⚠️ {len(scan_result['failed_chunks'])} chunks failed to scan"):
+            for file_path, start, end, err in scan_result["failed_chunks"]:
+                st.text(f"{file_path} lines {start}-{end}: {err}")
+
 st.divider()
-st.caption("full dashboard (charts, grade, vulnerability table, PDF export) comes in a later phase.")
+st.caption("full dashboard (grade, charts, secrets, dependency issues, PDF export) comes in a later phase.")
