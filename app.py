@@ -21,6 +21,7 @@ from codecrypt.secrets_scanner import scan_secrets
 from codecrypt.dependency_scanner import check_dependencies
 from codecrypt.merge import merge_findings
 from codecrypt.scoring import calculate_grade, get_priority_findings
+from codecrypt.charts import severity_chart, owasp_chart, language_chart, source_chart
 
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
 
@@ -270,6 +271,16 @@ if merged_findings is not None:
             )
         notes_text = " · ".join(notes) if notes else "no extra penalties applied"
 
+        # score is floored at 0 for the letter grade, but a repo at -20 and one
+        # at -300 both just show "F" - surface the raw number so there's some
+        # visible contrast between "bad" and "catastrophic"
+        raw_score = breakdown["raw_score"]
+        raw_score_line = (
+            f'<div style="color: #6b7280; font-size: 0.8rem; margin-top: 0.15rem;">'
+            f"raw score: {raw_score}, floored to 0</div>"
+            if raw_score < 0 else ""
+        )
+
         st.markdown(
             f"""
             <div style="
@@ -293,6 +304,7 @@ if merged_findings is not None:
                     <div style="color: #8b949e; font-size: 0.9rem; margin-top: 0.3rem;">
                         {notes_text}
                     </div>
+                    {raw_score_line}
                 </div>
             </div>
             """,
@@ -310,6 +322,26 @@ if merged_findings is not None:
             with st.container(border=True):
                 st.markdown(f"**#{i} · :{color}[{f['severity']}]** — {location} — {f['vulnerability_type']}")
                 st.caption(f.get("business_impact") or f.get("attack_scenario", ""))
+        st.divider()
+
+    # dashboard-style charts - only worth showing once there's actually
+    # something to chart
+    if merged_findings:
+        st.subheader("📊 Breakdown")
+        chart_cols = st.columns(3)
+        with chart_cols[0]:
+            with st.container(border=True):
+                st.plotly_chart(severity_chart(merged_findings), use_container_width=True)
+        with chart_cols[1]:
+            with st.container(border=True):
+                st.plotly_chart(language_chart(merged_findings, walk_result), use_container_width=True)
+        with chart_cols[2]:
+            with st.container(border=True):
+                st.plotly_chart(source_chart(merged_findings), use_container_width=True)
+
+        with st.container(border=True):
+            st.plotly_chart(owasp_chart(merged_findings), use_container_width=True)
+
         st.divider()
 
     st.subheader("Vulnerability Findings")
