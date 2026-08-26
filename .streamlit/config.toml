@@ -8,3 +8,8 @@ font = "monospace"
 
 [server]
 headless = true
+# auto-rerun on save instead of just showing the "source changed" prompt -
+# still worth a hard restart after editing anything under src/codecrypt though,
+# streamlit's module reload doesn't always catch changes to already-imported
+# local packages
+runOnSave = true
