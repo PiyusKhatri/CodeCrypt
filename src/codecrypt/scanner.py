@@ -1,28 +1,21 @@
-"""orchestrates the llm vuln scan across every file in a walk result."""
+"""orchestrates the llm vuln scan across every file in a walk result.
+
+two entry points:
+- scan_files(): plain synchronous version, still handy for scripts/tests
+- scan_files_streaming(): same work but pushes events onto a queue so a
+  background thread can run it while the main thread keeps the ui ticking
+  every second (needed for the real-time timer / live terminal feed)
+"""
+
+import time
 
 from .chunker import chunk_file
 from .llm import analyze_chunk
 
-# walker.py caps file count, but a handful of long files can still add up to
-# way more chunks than that implies (seen this for real: 15 files -> 67 chunks,
-# would've been an hour-plus scan). chunks are what actually cost llm time, so
-# this is the cap that really keeps a demo scan bounded.
-#
-# heads up: this is a best-effort bound, not a guarantee - measured real per-chunk
-# latency on the stealth openrouter model ranging from ~27s to ~110s+ across
-# different runs (same code, same model, just variable load on their end), so
-# even 15 chunks could be anywhere from ~7 min to ~28 min depending on the day.
-# test with the actual model shortly before a live demo to know what to expect.
-MAX_CHUNKS_TO_SCAN = 15
 
-
-def scan_files(walk_result, progress_callback=None) -> dict:
-    """chunks + scans every file, returns merged vulnerabilities and any chunk failures.
-
-    progress_callback(current, total, file_path, file_chunk_index, file_chunk_total)
-    gets called before each chunk, if given - lets the ui show a progress bar
-    without this module knowing about streamlit.
-    """
+def _chunk_generator(walk_result):
+    """yields (chunk, file_chunk_idx, file_chunk_total, chunk_num, total_chunks)
+    for every chunk across every file, in order."""
     all_chunks = []
     file_chunk_counts = {}  # file_path -> total chunks for that file
     for scanned_file in walk_result.files:
@@ -30,22 +23,31 @@ def scan_files(walk_result, progress_callback=None) -> dict:
         all_chunks.extend(file_chunks)
         file_chunk_counts[scanned_file.path] = len(file_chunks)
 
-    chunks_capped = len(all_chunks) > MAX_CHUNKS_TO_SCAN
-    total_chunks_found = len(all_chunks)
-    all_chunks = all_chunks[:MAX_CHUNKS_TO_SCAN]
-
-    vulnerabilities = []
-    failed_chunks = []  # (file_path, start_line, end_line, error message)
-    file_chunk_seen = {}  # running per-file chunk counter
-
+    file_chunk_seen = {}
     for i, chunk in enumerate(all_chunks, start=1):
         file_chunk_seen[chunk.file_path] = file_chunk_seen.get(chunk.file_path, 0) + 1
+        yield chunk, file_chunk_seen[chunk.file_path], file_chunk_counts[chunk.file_path], i, len(all_chunks)
 
+
+def count_chunks(walk_result) -> int:
+    """total chunk count with no llm calls involved - used for the upfront time estimate."""
+    return sum(len(chunk_file(f)) for f in walk_result.files)
+
+
+def scan_files(walk_result, progress_callback=None) -> dict:
+    """chunks + scans every file, returns merged vulnerabilities and any chunk failures.
+
+    progress_callback(current, total, file_path, file_chunk_index, file_chunk_total)
+    gets called before each chunk, if given.
+    """
+    vulnerabilities = []
+    failed_chunks = []  # (file_path, start_line, end_line, error message)
+    total_chunks = 0
+
+    for chunk, file_chunk_idx, file_chunk_total, i, total in _chunk_generator(walk_result):
+        total_chunks = total
         if progress_callback:
-            progress_callback(
-                i, len(all_chunks), chunk.file_path,
-                file_chunk_seen[chunk.file_path], file_chunk_counts[chunk.file_path],
-            )
+            progress_callback(i, total, chunk.file_path, file_chunk_idx, file_chunk_total)
 
         try:
             vulnerabilities.extend(analyze_chunk(chunk))
@@ -57,7 +59,67 @@ def scan_files(walk_result, progress_callback=None) -> dict:
     return {
         "vulnerabilities": vulnerabilities,
         "failed_chunks": failed_chunks,
-        "chunks_scanned": len(all_chunks) - len(failed_chunks),
-        "chunks_total": total_chunks_found,
-        "chunks_capped": chunks_capped,
+        "chunks_scanned": total_chunks - len(failed_chunks),
+        "chunks_total": total_chunks,
     }
+
+
+def scan_files_streaming(walk_result, event_queue) -> None:
+    """same scan as scan_files(), but reports progress via events on a queue
+    instead of a synchronous callback - meant to run in a background thread
+    so the main (streamlit) thread is free to keep updating the ui every
+    second instead of only whenever a chunk actually finishes.
+
+    events pushed onto event_queue (dicts):
+      {"type": "chunk_start",  "file", "chunk_idx", "chunk_total", "chunk_num", "total_chunks"}
+      {"type": "chunk_done",   "file", "vulnerabilities": [...], "duration", "chunk_num", "total_chunks"}
+      {"type": "chunk_failed", "file", "error", "duration", "chunk_num", "total_chunks"}
+      {"type": "done", "result": {...same shape scan_files() returns...}}
+    """
+    vulnerabilities = []
+    failed_chunks = []
+    total_chunks = 0
+
+    for chunk, file_chunk_idx, file_chunk_total, i, total in _chunk_generator(walk_result):
+        total_chunks = total
+        event_queue.put({
+            "type": "chunk_start",
+            "file": chunk.file_path,
+            "chunk_idx": file_chunk_idx,
+            "chunk_total": file_chunk_total,
+            "chunk_num": i,
+            "total_chunks": total,
+        })
+
+        start = time.time()
+        try:
+            chunk_vulns = analyze_chunk(chunk)
+            vulnerabilities.extend(chunk_vulns)
+            event_queue.put({
+                "type": "chunk_done",
+                "file": chunk.file_path,
+                "vulnerabilities": chunk_vulns,
+                "duration": time.time() - start,
+                "chunk_num": i,
+                "total_chunks": total,
+            })
+        except Exception as e:
+            failed_chunks.append((chunk.file_path, chunk.start_line, chunk.end_line, str(e)))
+            event_queue.put({
+                "type": "chunk_failed",
+                "file": chunk.file_path,
+                "error": str(e),
+                "duration": time.time() - start,
+                "chunk_num": i,
+                "total_chunks": total,
+            })
+
+    event_queue.put({
+        "type": "done",
+        "result": {
+            "vulnerabilities": vulnerabilities,
+            "failed_chunks": failed_chunks,
+            "chunks_scanned": total_chunks - len(failed_chunks),
+            "chunks_total": total_chunks,
+        },
+    })

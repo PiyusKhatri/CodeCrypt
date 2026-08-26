@@ -32,13 +32,9 @@ LANGUAGE_BY_EXT = {
 DEPENDENCY_FILENAMES = {"requirements.txt", "package.json"}
 
 # skip anything bigger than this - minified bundles and generated files
-# aren't worth sending to an llm anyway
+# aren't worth sending to an llm anyway. this is a real quality filter, not
+# a demo-time cap, so it stays regardless of repo size
 MAX_FILE_SIZE_BYTES = 500 * 1024
-
-# hard cap on how many files actually get scanned - single source of truth,
-# bump this if you've got time for a longer demo. each file is at least one
-# llm call (more for big files), so this is the main lever on total scan time
-MAX_FILES_TO_SCAN = 15
 
 
 @dataclass
@@ -54,8 +50,6 @@ class WalkResult:
     dependency_files: list = field(default_factory=list)  # relative paths
     language_counts: dict = field(default_factory=dict)
     skipped: list = field(default_factory=list)  # (path, reason) for files we couldn't read
-    total_matching_files: int = 0  # how many source files existed, capped or not
-    capped: bool = False  # true if total_matching_files > MAX_FILES_TO_SCAN
 
 
 def _read_lines(full_path: Path):
@@ -99,21 +93,13 @@ def walk_repo(root_path: str) -> WalkResult:
                 result.skipped.append((rel_path, "stat failed"))
                 continue
 
-            result.total_matching_files += 1
-            if len(result.files) >= MAX_FILES_TO_SCAN:
-                # over the cap - don't bother reading it, just count it so the
-                # ui can say how many files got left out
-                continue
-
             lines = _read_lines(full_path)
             if lines is None:
                 result.skipped.append((rel_path, "unreadable / bad encoding"))
-                result.total_matching_files -= 1  # wasn't actually scannable
                 continue
 
             language = LANGUAGE_BY_EXT[ext]
             result.files.append(ScannedFile(path=rel_path, language=language, lines=lines))
             result.language_counts[language] = result.language_counts.get(language, 0) + 1
 
-    result.capped = result.total_matching_files > MAX_FILES_TO_SCAN
     return result
