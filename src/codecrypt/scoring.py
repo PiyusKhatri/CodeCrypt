@@ -49,8 +49,8 @@ def calculate_grade(findings: list) -> dict:
     dependency_findings = [f for f in findings if f["source"] == "dependency_scanner"]
     dependency_penalty = sum(DEPENDENCY_EXTRA_WEIGHTS[f["severity"]] for f in dependency_findings)
 
-    raw_score = 100 - base_deduction - secrets_penalty - dependency_penalty
-    score = max(0, round(raw_score))
+    raw_score = round(100 - base_deduction - secrets_penalty - dependency_penalty)
+    score = max(0, raw_score)
     grade = _score_to_grade(score)
 
     return {
@@ -63,6 +63,7 @@ def calculate_grade(findings: list) -> dict:
             "secrets_found": has_secrets,
             "dependency_penalty": dependency_penalty,
             "vulnerable_dependency_count": len(dependency_findings),
+            "raw_score": raw_score,  # unfloored - lets the ui show how bad "bad" really is
         },
     }
 
