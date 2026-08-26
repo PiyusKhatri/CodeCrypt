@@ -1,7 +1,7 @@
 """plotly figures for the dashboard - severity, owasp, language, and source breakdowns.
 
-all styled to match the app's dark theme instead of dropping in default
-plotly colors, which would clash pretty badly against the near-black bg.
+styled to match whichever theme (dark/light) the app is currently in, instead
+of dropping in default plotly colors that'd clash against either background.
 """
 
 import pandas as pd
@@ -9,10 +9,15 @@ import plotly.express as px
 
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
 
-# same theme colors used everywhere else in the app
-CHART_BG = "#0d0d0d"
-CHART_FONT_COLOR = "#f5f5f5"
 ACCENT = "#74c043"
+
+# chart chrome (background/gridlines/text) swaps with the app theme, but the
+# semantic colors (severity, source, language) stay fixed in both - they're
+# status colors, not surface colors
+CHART_THEMES = {
+    "dark": {"bg": "#0d0d0d", "font": "#f5f5f5", "grid": "rgba(255,255,255,0.08)"},
+    "light": {"bg": "#ffffff", "font": "#1a1a1a", "grid": "rgba(0,0,0,0.08)"},
+}
 
 SEVERITY_COLORS = {"Critical": "#ff4d4d", "High": "#ff9f43", "Medium": "#f4d03f", "Low": "#4dabf7"}
 
@@ -26,20 +31,29 @@ SOURCE_COLORS = {"LLM Scan": "#74c043", "Secrets Scan": "#ff4d4d", "Dependency C
 LANGUAGE_COLORS = {"python": "#74c043", "javascript": "#f4d03f", "typescript": "#4dabf7", "other": "#8b949e"}
 
 
-def _apply_dark_theme(fig, title):
+def _apply_theme(fig, title, theme):
+    # plotly express applies its own default template (title/legend/axis font
+    # colors baked in) which silently outranks a plain top-level font_color,
+    # so every text element that matters gets set explicitly here instead of
+    # relying on that one global default to cascade down
+    palette = CHART_THEMES.get(theme, CHART_THEMES["dark"])
+    font_color = palette["font"]
     fig.update_layout(
-        title=title,
-        paper_bgcolor=CHART_BG,
-        plot_bgcolor=CHART_BG,
-        font_color=CHART_FONT_COLOR,
+        template=None,
+        title=dict(text=title, font=dict(color=font_color)),
+        paper_bgcolor=palette["bg"],
+        plot_bgcolor=palette["bg"],
+        font=dict(color=font_color),
+        legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(color=font_color)),
         margin=dict(l=10, r=10, t=40, b=10),
-        legend=dict(bgcolor="rgba(0,0,0,0)"),
         height=320,
     )
+    fig.update_xaxes(title_font=dict(color=font_color), tickfont=dict(color=font_color))
+    fig.update_yaxes(title_font=dict(color=font_color), tickfont=dict(color=font_color))
     return fig
 
 
-def severity_chart(findings: list):
+def severity_chart(findings: list, theme: str = "dark"):
     counts = {s: 0 for s in SEVERITY_ORDER}
     for f in findings:
         counts[f["severity"]] = counts.get(f["severity"], 0) + 1
@@ -49,11 +63,12 @@ def severity_chart(findings: list):
         df, names="severity", values="count", hole=0.55,
         color="severity", color_discrete_map=SEVERITY_COLORS,
     )
-    fig.update_traces(textinfo="label+value", marker=dict(line=dict(color=CHART_BG, width=2)))
-    return _apply_dark_theme(fig, "Severity Distribution")
+    border_color = CHART_THEMES.get(theme, CHART_THEMES["dark"])["bg"]
+    fig.update_traces(textinfo="label+value", marker=dict(line=dict(color=border_color, width=2)))
+    return _apply_theme(fig, "Severity Distribution", theme)
 
 
-def owasp_chart(findings: list):
+def owasp_chart(findings: list, theme: str = "dark"):
     counts = {}
     for f in findings:
         cat = f["owasp_category"]
@@ -65,13 +80,13 @@ def owasp_chart(findings: list):
 
     fig = px.bar(df, x="count", y="category", orientation="h", color_discrete_sequence=[ACCENT])
     fig.update_layout(yaxis=dict(autorange="reversed"))  # keep the biggest bar on top
-    fig.update_xaxes(gridcolor="rgba(255,255,255,0.08)")
-    fig = _apply_dark_theme(fig, "OWASP Category Breakdown")
+    fig.update_xaxes(gridcolor=CHART_THEMES.get(theme, CHART_THEMES["dark"])["grid"])
+    fig = _apply_theme(fig, "OWASP Category Breakdown", theme)
     fig.update_layout(height=max(320, 40 * len(items)))  # long category lists need more room
     return fig
 
 
-def language_chart(findings: list, walk_result):
+def language_chart(findings: list, walk_result, theme: str = "dark"):
     # walker already knows each source file's language - reuse that mapping
     # instead of re-detecting it, dependency findings (requirements.txt etc)
     # aren't tied to a language so they land in "other"
@@ -87,11 +102,12 @@ def language_chart(findings: list, walk_result):
         df, names="language", values="count", hole=0.45,
         color="language", color_discrete_map=LANGUAGE_COLORS,
     )
-    fig.update_traces(marker=dict(line=dict(color=CHART_BG, width=2)))
-    return _apply_dark_theme(fig, "Findings by Language")
+    border_color = CHART_THEMES.get(theme, CHART_THEMES["dark"])["bg"]
+    fig.update_traces(marker=dict(line=dict(color=border_color, width=2)))
+    return _apply_theme(fig, "Findings by Language", theme)
 
 
-def source_chart(findings: list):
+def source_chart(findings: list, theme: str = "dark"):
     counts = {}
     for f in findings:
         label = SOURCE_LABELS.get(f["source"], f["source"])
@@ -102,5 +118,6 @@ def source_chart(findings: list):
         df, names="source", values="count", hole=0.45,
         color="source", color_discrete_map=SOURCE_COLORS,
     )
-    fig.update_traces(marker=dict(line=dict(color=CHART_BG, width=2)))
-    return _apply_dark_theme(fig, "Findings by Detection Source")
+    border_color = CHART_THEMES.get(theme, CHART_THEMES["dark"])["bg"]
+    fig.update_traces(marker=dict(line=dict(color=border_color, width=2)))
+    return _apply_theme(fig, "Findings by Detection Source", theme)
