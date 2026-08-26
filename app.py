@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 from codecrypt.repo import RepoCloneError, clone_repo, cleanup_repo
 from codecrypt.walker import walk_repo
-from codecrypt.scanner import scan_files
+from codecrypt.scanner import scan_files, MAX_CHUNKS_TO_SCAN
 from codecrypt.secrets_scanner import scan_secrets
 from codecrypt.dependency_scanner import check_dependencies
 from codecrypt.merge import merge_findings
@@ -25,6 +25,14 @@ from codecrypt.charts import severity_chart, owasp_chart, language_chart, source
 from codecrypt.pdf_report import generate_pdf_report
 
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
+
+# everything a finished scan produces that's worth caching / clearing together -
+# one list so the cleanup and the cache-save code can't drift out of sync
+CACHE_KEYS = [
+    "walk_result", "scan_result", "merged_findings", "unpinned_deps",
+    "scan_duration", "grade_result", "priority_findings",
+    "dependency_findings_raw", "repo_url", "pdf_bytes",
+]
 
 GRADE_COLORS = {
     "A+": "#74c043", "A": "#74c043",
@@ -143,25 +151,30 @@ with col1:
 with col2:
     scan_clicked = st.button("Scan Now", type="primary", use_container_width=True)
 
-if scan_clicked:
+# scanning the same repo url twice in one session just serves the cached
+# result - this button is the escape hatch for "no really, scan it again"
+scan_cache = st.session_state.setdefault("scan_cache", {})
+normalized_url = repo_url.strip().rstrip("/") if repo_url else ""
+rescan_clicked = False
+if normalized_url and normalized_url in scan_cache:
+    rescan_clicked = st.button("🔄 force re-scan (ignore cached results)")
+
+if scan_clicked or rescan_clicked:
     if not repo_url.strip():
         st.warning("paste a repo url first")
+    elif normalized_url in scan_cache and not rescan_clicked:
+        cached = scan_cache[normalized_url]
+        for key, value in cached.items():
+            st.session_state[key] = value
+        st.toast("loaded cached results from earlier this session", icon="⚡")
     else:
         # a new scan means the old clone is dead weight, clear it out first
         old_dir = st.session_state.get("repo_dir")
         if old_dir:
             cleanup_repo(old_dir)
             st.session_state.pop("repo_dir", None)
-            st.session_state.pop("walk_result", None)
-            st.session_state.pop("scan_result", None)
-            st.session_state.pop("merged_findings", None)
-            st.session_state.pop("unpinned_deps", None)
-            st.session_state.pop("scan_duration", None)
-            st.session_state.pop("grade_result", None)
-            st.session_state.pop("priority_findings", None)
-            st.session_state.pop("dependency_findings_raw", None)
-            st.session_state.pop("repo_url", None)
-            st.session_state.pop("pdf_bytes", None)
+            for key in CACHE_KEYS:
+                st.session_state.pop(key, None)
 
         scan_start = time.time()
         try:
@@ -173,6 +186,12 @@ if scan_clicked:
                 status.write("walking files...")
                 walk_result = walk_repo(repo_dir)
                 st.session_state["walk_result"] = walk_result
+
+                if walk_result.capped:
+                    status.write(
+                        f"this repo has {walk_result.total_matching_files} scannable files — "
+                        f"scanning the first {len(walk_result.files)} to keep this demo-friendly"
+                    )
 
                 # llm pass takes a while (one call per chunk), so keep the
                 # status box open and update it live instead of one static line
@@ -191,6 +210,13 @@ if scan_clicked:
                 scan_result = scan_files(walk_result, progress_callback=on_progress)
                 st.session_state["scan_result"] = scan_result
                 progress_text.empty()
+
+                if scan_result["chunks_capped"]:
+                    status.write(
+                        f"this repo needed {scan_result['chunks_total']} chunks to scan fully — "
+                        f"stopped after {MAX_CHUNKS_TO_SCAN} to keep this demo-friendly, "
+                        f"findings below are from the files that got scanned"
+                    )
 
                 # these two are fast (no llm calls) so no progress bar needed
                 status.write("scanning for hardcoded secrets...")
@@ -232,6 +258,10 @@ if scan_clicked:
                     merged_findings=merged,
                     dependency_findings_raw=dep_result["vulnerabilities"],
                 )
+
+                # cache the finished results so scanning this same url again
+                # this session is instant, unless the user hits force re-scan
+                scan_cache[normalized_url] = {key: st.session_state[key] for key in CACHE_KEYS}
 
                 status.update(label="scan complete", state="complete")
         except RepoCloneError as e:
