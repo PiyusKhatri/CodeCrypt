@@ -1,4 +1,4 @@
-# SecureScan AI — AI-Powered Code Vulnerability Scanner
+# CodeCrypt — AI-Powered Code Vulnerability Scanner
 ### Final Project Plan & Execution Roadmap
 
 ---
