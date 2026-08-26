@@ -149,7 +149,7 @@ st.markdown(
         background: {T["bg_main"]} !important;
     }}
     body, .stMarkdown, [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
-    label, [data-testid="stMetricValue"], [data-testid="stMetricLabel"],
+    label, [data-testid="stMetricValue"], [data-testid="stMetricLabel"], [data-testid="stText"],
     [data-testid="stCaptionContainer"], h1, h2, h3, h4 {{
         color: {T["text"]} !important;
     }}
