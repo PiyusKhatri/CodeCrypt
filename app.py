@@ -22,6 +22,7 @@ from codecrypt.dependency_scanner import check_dependencies
 from codecrypt.merge import merge_findings
 from codecrypt.scoring import calculate_grade, get_priority_findings
 from codecrypt.charts import severity_chart, owasp_chart, language_chart, source_chart
+from codecrypt.pdf_report import generate_pdf_report
 
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
 
@@ -158,6 +159,9 @@ if scan_clicked:
             st.session_state.pop("scan_duration", None)
             st.session_state.pop("grade_result", None)
             st.session_state.pop("priority_findings", None)
+            st.session_state.pop("dependency_findings_raw", None)
+            st.session_state.pop("repo_url", None)
+            st.session_state.pop("pdf_bytes", None)
 
         scan_start = time.time()
         try:
@@ -215,6 +219,19 @@ if scan_clicked:
                 st.session_state["scan_duration"] = time.time() - scan_start
                 st.session_state["grade_result"] = calculate_grade(merged)
                 st.session_state["priority_findings"] = get_priority_findings(merged)
+                st.session_state["dependency_findings_raw"] = dep_result["vulnerabilities"]
+                st.session_state["repo_url"] = repo_url
+
+                # build the pdf once here instead of regenerating it on every
+                # rerun (rendering the charts through kaleido isn't instant)
+                status.write("building pdf report...")
+                st.session_state["pdf_bytes"] = generate_pdf_report(
+                    repo_url=repo_url,
+                    grade_result=st.session_state["grade_result"],
+                    priority_findings=st.session_state["priority_findings"],
+                    merged_findings=merged,
+                    dependency_findings_raw=dep_result["vulnerabilities"],
+                )
 
                 status.update(label="scan complete", state="complete")
         except RepoCloneError as e:
@@ -410,5 +427,14 @@ if merged_findings is not None:
             for name, dep_file in unpinned_deps:
                 st.text(f"{name} — {dep_file}")
 
-st.divider()
-st.caption("full dashboard (security grade, charts, priority list, PDF export) comes in a later phase.")
+    pdf_bytes = st.session_state.get("pdf_bytes")
+    if pdf_bytes:
+        st.divider()
+        repo_slug = st.session_state.get("repo_url", "report").rstrip("/").split("/")[-1]
+        st.download_button(
+            "Download PDF Report",
+            data=pdf_bytes,
+            file_name=f"codecrypt-{repo_slug}.pdf",
+            mime="application/pdf",
+            type="primary",
+        )
