@@ -82,7 +82,20 @@ def owasp_chart(findings: list, theme: str = "dark"):
     fig.update_layout(yaxis=dict(autorange="reversed"))  # keep the biggest bar on top
     fig.update_xaxes(gridcolor=CHART_THEMES.get(theme, CHART_THEMES["dark"])["grid"])
     fig = _apply_theme(fig, "OWASP Category Breakdown", theme)
-    fig.update_layout(height=max(320, 40 * len(items)))  # long category lists need more room
+
+    # plotly's automargin is supposed to grow the left margin to fit the
+    # y-axis labels, but it's flaky about actually doing that in time on
+    # first render (seen it clip real category names in both themes) - so
+    # size the margin ourselves from the longest label actually in this
+    # chart instead of trusting automargin alone. no upper cap here - a
+    # capped margin just clips long labels a bit further out instead of
+    # right at the edge, still clipping, still wrong. automargin stays on
+    # too as a safety net in case a label is wider than this estimate
+    # accounts for (different font metrics, unicode, whatever)
+    longest_label = max((len(c) for c in df["category"]), default=0)
+    left_margin = max(60, longest_label * 6.5 + 20)
+    fig.update_layout(height=max(320, 40 * len(items)), margin=dict(l=left_margin, r=10, t=40, b=40))
+    fig.update_yaxes(automargin=True)
     return fig
 
 
