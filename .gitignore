@@ -16,6 +16,9 @@ __pycache__/
 tmp_repos/
 .cache/
 
+# screenshots from manual/dev review, not part of the app
+dev-screenshots/
+
 # os junk
 .DS_Store
 
