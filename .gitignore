@@ -25,3 +25,4 @@ dev-screenshots/
 # editors
 .vscode/
 .idea/
+.md
